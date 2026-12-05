@@ -1,5 +1,4 @@
 /target/
 /setup/target/
-/dist/*.exe
 **/*.rs.bk
 *.pdb
