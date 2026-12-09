@@ -17,11 +17,10 @@ impl Palette {
     pub const UI_MUTED: Color32 = Color32::from_rgb(138, 134, 126);
     pub const UI_DIM: Color32 = Color32::from_rgb(88, 85, 80);
 
-    // Clean solid stone-parchment stationery paper (matches user reference, no speckles)
+    // Clean solid stone-parchment stationery paper (matches user reference, no speckles or margin lines)
     pub const PAPER_BASE: Color32 = Color32::from_rgb(210, 204, 192);
     pub const PAPER_EDGE: Color32 = Color32::from_rgb(176, 170, 158);
     pub const PAPER_SHADOW: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 135);
-    pub const PAPER_MARGIN_RULE: Color32 = Color32::from_rgba_premultiplied(120, 112, 100, 32);
 
     // Typewriter ribbon inks
     pub const INK_BLACK: Color32 = Color32::from_rgb(25, 22, 20);

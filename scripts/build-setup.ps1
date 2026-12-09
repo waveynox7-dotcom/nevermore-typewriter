@@ -4,9 +4,12 @@ $Root = Split-Path -Parent $PSScriptRoot
 Push-Location $Root
 try {
     cargo build --release
+    if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed with exit code $LASTEXITCODE" }
+
     Push-Location (Join-Path $Root "setup")
     try {
         cargo build --release
+        if ($LASTEXITCODE -ne 0) { throw "setup cargo build --release failed with exit code $LASTEXITCODE" }
     }
     finally {
         Pop-Location

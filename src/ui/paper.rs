@@ -1,5 +1,5 @@
-use crate::model::{InkColor, MAX_LINE_COLUMNS, NoteDocument, TypewriterMechanics};
-use crate::ui::fonts::{typewriter_family, typewriter_ink_family};
+use crate::model::{InkColor, NoteDocument, TypewriterMechanics};
+use crate::ui::fonts::typewriter_ink_family;
 use crate::ui::theme::Palette;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
@@ -10,6 +10,8 @@ pub const PAPER_WIDTH: f32 = 660.0;
 pub const PAPER_PAD_X: f32 = 58.0;
 pub const LINE_HEIGHT: f32 = 25.0;
 pub const FONT_SIZE: f32 = 15.2;
+const HEADER_HEIGHT: f32 = 52.0;
+const BOTTOM_PAD: f32 = 28.0;
 
 /// Computes the physical carriage horizontal offset in pixels so typing shifts the paper left
 /// and carriage return sweeps it back right, bounded cleanly to the viewport width.
@@ -20,7 +22,7 @@ pub fn compute_carriage_shift_px(stage_width: f32, smoothed_col: f32, char_advan
     ((center_col - smoothed_col) * per_col).clamp(-max_shift, max_shift)
 }
 
-/// Renders the clean stone-parchment stationery sheet rising out of the typewriter platen,
+/// Renders the clean stone-parchment stationery sheet feeding upward out of the typewriter platen,
 /// with the zigzag chrome paper rest and Wednesday's "WA" crest pinned at the top of the page.
 /// Returns `(carriage_shift_px, measured_char_advance)`.
 pub fn render_paper_stage(
@@ -34,9 +36,7 @@ pub fn render_paper_stage(
 ) -> (f32, f32) {
     let painter = ui.painter_at(rect);
     let ink_font = FontId::new(FONT_SIZE, typewriter_ink_family());
-    let char_advance = ui
-        .fonts(|f| f.glyph_width(&ink_font, 'm'))
-        .max(8.5);
+    let char_advance = ui.fonts(|f| f.glyph_width(&ink_font, 'm')).max(8.5);
 
     // Dark walnut/oak desk backdrop.
     painter.rect_filled(rect, 0.0, Palette::DESK_BG);
@@ -50,11 +50,20 @@ pub fn render_paper_stage(
         x += slat_step;
     }
 
-    let carriage_shift = compute_carriage_shift_px(rect.width(), mech.carriage_column_smooth, char_advance);
+    let lines = collect_visual_lines(doc);
+    let (cursor_line, cursor_col) = doc.cursor_line_col();
+
+    let carriage_shift =
+        compute_carriage_shift_px(rect.width(), mech.carriage_column_smooth, char_advance);
     let paper_shake = mech.paper_shake_y * 0.7;
 
     let paper_bottom = rect.bottom() + paper_shake;
-    let paper_top = (rect.top() + 30.0).min(paper_bottom - 160.0);
+    let max_paper_h = (paper_bottom - (rect.top() + 28.0)).max(110.0);
+    let natural_h = HEADER_HEIGHT + (lines.len().max(1) as f32) * LINE_HEIGHT + BOTTOM_PAD;
+    let fits_without_scroll = natural_h <= max_paper_h;
+    let paper_h = natural_h.clamp(105.0, max_paper_h);
+    let paper_top = paper_bottom - paper_h;
+
     let paper_center_x = rect.center().x + carriage_shift;
     let paper_rect = Rect::from_min_max(
         Pos2::new(paper_center_x - PAPER_WIDTH * 0.5, paper_top),
@@ -83,7 +92,7 @@ pub fn render_paper_stage(
         Palette::PAPER_SHADOW,
     );
 
-    // Clean, smooth solid stone-parchment sheet (zero dots).
+    // Clean, solid stone-parchment sheet (no speckles, no artificial vertical lines).
     painter.rect_filled(paper_rect, CornerRadius::same(1), Palette::PAPER_BASE);
     painter.rect_stroke(
         paper_rect,
@@ -94,39 +103,20 @@ pub fn render_paper_stage(
 
     let paper_painter = ui.painter_at(paper_rect.shrink(1.0));
     let left_margin_x = paper_rect.left() + PAPER_PAD_X;
-    let right_margin_x = left_margin_x + (MAX_LINE_COLUMNS as f32) * char_advance;
 
-    // Dedicated header area at the top of the page for Wednesday's "WA" crest.
-    let header_bottom_y = paper_rect.top() + 50.0;
+    // Wednesday's "WA" crest centered at the top of the stationery sheet.
+    let header_bottom_y = paper_rect.top() + HEADER_HEIGHT;
     draw_wa_monogram_crest(
         &paper_painter,
-        Pos2::new(paper_rect.center().x, paper_rect.top() + 25.0),
+        Pos2::new(paper_rect.center().x, paper_rect.top() + 24.0),
     );
 
-    // Subtle margin rules starting neatly below the crest band.
-    paper_painter.line_segment(
-        [
-            Pos2::new(left_margin_x - 14.0, header_bottom_y),
-            Pos2::new(left_margin_x - 14.0, paper_rect.bottom()),
-        ],
-        Stroke::new(1.0, Palette::PAPER_MARGIN_RULE),
-    );
-    paper_painter.line_segment(
-        [
-            Pos2::new(right_margin_x, header_bottom_y),
-            Pos2::new(right_margin_x, paper_rect.bottom()),
-        ],
-        Stroke::new(1.0, Palette::PAPER_MARGIN_RULE),
-    );
-
-    let lines = collect_visual_lines(doc);
-    let (cursor_line, cursor_col) = doc.cursor_line_col();
-
-    let strike_baseline_y = paper_rect.bottom() - 28.0;
-    let visible_lines_above = ((strike_baseline_y - (header_bottom_y + 18.0)) / LINE_HEIGHT).max(2.0);
+    let strike_baseline_y = paper_rect.bottom() - BOTTOM_PAD;
+    let visible_lines_above =
+        ((strike_baseline_y - (header_bottom_y + 18.0)) / LINE_HEIGHT).max(2.0);
 
     let paper_resp = ui.interact(paper_rect, ui.id().with("paper_surface"), Sense::click());
-    if paper_resp.hovered() {
+    if !fits_without_scroll && paper_resp.hovered() {
         let scroll_delta = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll_delta.abs() > 0.5 {
             *auto_follow_cursor = false;
@@ -135,7 +125,7 @@ pub fn render_paper_stage(
     }
 
     let max_scroll = (lines.len().saturating_sub(1)) as f32;
-    if *auto_follow_cursor {
+    if fits_without_scroll || *auto_follow_cursor {
         let target = cursor_line as f32;
         *scroll_offset_lines += (target - *scroll_offset_lines) * 0.35;
         if (target - *scroll_offset_lines).abs() < 0.03 {
@@ -144,6 +134,14 @@ pub fn render_paper_stage(
     }
     *scroll_offset_lines = scroll_offset_lines.clamp(0.0, max_scroll);
 
+    let line_y = |idx: usize| -> f32 {
+        if fits_without_scroll {
+            header_bottom_y + ((idx as f32) + 1.0) * LINE_HEIGHT
+        } else {
+            strike_baseline_y - (*scroll_offset_lines - idx as f32) * LINE_HEIGHT
+        }
+    };
+
     // Clip text strictly below the WA header band so scrolled lines never overlap the logo.
     let text_clip = Rect::from_min_max(
         Pos2::new(paper_rect.left() + 2.0, header_bottom_y),
@@ -151,10 +149,17 @@ pub fn render_paper_stage(
     );
     let text_painter = ui.painter_at(text_clip);
 
-    let first_visible = ((*scroll_offset_lines - visible_lines_above).floor() as isize).max(0) as usize;
-    let last_visible = ((*scroll_offset_lines + 2.0).ceil() as usize).min(lines.len().saturating_sub(1));
+    let first_visible = if fits_without_scroll {
+        0
+    } else {
+        ((*scroll_offset_lines - visible_lines_above).floor() as isize).max(0) as usize
+    };
+    let last_visible = if fits_without_scroll {
+        lines.len().saturating_sub(1)
+    } else {
+        ((*scroll_offset_lines + 2.0).ceil() as usize).min(lines.len().saturating_sub(1))
+    };
 
-    let line_num_font = FontId::new(9.5, typewriter_family());
     let mut glyph_buf = [0u8; 4];
 
     for (line_idx, line_span) in lines
@@ -163,19 +168,9 @@ pub fn render_paper_stage(
         .take(last_visible + 1)
         .skip(first_visible)
     {
-        let y = strike_baseline_y - (*scroll_offset_lines - line_idx as f32) * LINE_HEIGHT;
+        let y = line_y(line_idx);
         if y < header_bottom_y + 8.0 || y > paper_rect.bottom() + 6.0 {
             continue;
-        }
-
-        if (line_idx + 1) % 5 == 0 || line_idx == 0 {
-            text_painter.text(
-                Pos2::new(left_margin_x - 20.0, y),
-                Align2::RIGHT_BOTTOM,
-                format!("{}", line_idx + 1),
-                line_num_font.clone(),
-                Color32::from_rgba_premultiplied(105, 99, 89, 115),
-            );
         }
 
         let line_slice = &doc.chars[line_span.start..line_span.end];
@@ -191,12 +186,8 @@ pub fn render_paper_stage(
             let s: &str = sc.ch.encode_utf8(&mut glyph_buf);
 
             // Subtle ribbon-ink impression halo aligned strictly on the same baseline.
-            let halo_color = Color32::from_rgba_unmultiplied(
-                base_rgb.r(),
-                base_rgb.g(),
-                base_rgb.b(),
-                44,
-            );
+            let halo_color =
+                Color32::from_rgba_unmultiplied(base_rgb.r(), base_rgb.g(), base_rgb.b(), 44);
             text_painter.text(
                 Pos2::new(cx + 0.4, y + 0.25),
                 Align2::LEFT_BOTTOM,
@@ -222,7 +213,7 @@ pub fn render_paper_stage(
     }
 
     // Strike-point cursor on active line.
-    let cursor_y = strike_baseline_y - (*scroll_offset_lines - cursor_line as f32) * LINE_HEIGHT;
+    let cursor_y = line_y(cursor_line);
     if cursor_y >= header_bottom_y + 8.0 && cursor_y <= paper_rect.bottom() + 4.0 {
         let cursor_x = left_margin_x + (cursor_col as f32) * char_advance;
         let blink_on = (blink_phase * 1.8).sin() > -0.25 || mech.paper_shake_y > 0.05;
@@ -249,14 +240,18 @@ pub fn render_paper_stage(
         }
     }
 
-    // Click anywhere on paper to position cursor using exact `char_advance`.
+    // Click anywhere on paper to position cursor using exact line & column coordinates.
     if paper_resp.clicked()
         && let Some(pos) = paper_resp.interact_pointer_pos()
     {
-        let clicked_line_f =
-            *scroll_offset_lines - (strike_baseline_y - pos.y) / LINE_HEIGHT + 0.45;
+        let clicked_line_f = if fits_without_scroll {
+            ((pos.y - header_bottom_y) / LINE_HEIGHT) - 0.55
+        } else {
+            *scroll_offset_lines - (strike_baseline_y - pos.y) / LINE_HEIGHT + 0.45
+        };
         let target_line =
-            (clicked_line_f.round() as isize).clamp(0, lines.len().saturating_sub(1) as isize) as usize;
+            (clicked_line_f.round() as isize).clamp(0, lines.len().saturating_sub(1) as isize)
+                as usize;
         let clicked_col_f = ((pos.x - left_margin_x) / char_advance).round();
         let target_col = (clicked_col_f as isize).max(0) as usize;
         doc.set_cursor_line_col(target_line, target_col);
@@ -296,7 +291,10 @@ fn draw_zigzag_paper_rest(painter: &egui::Painter, paper_rect: Rect) {
         Pos2::new(right_x, top_y),
         Pos2::new(right_x - span * 0.03, bot_y),
     ];
-    painter.add(Shape::line(pts.clone(), Stroke::new(3.2, Color32::from_rgb(56, 55, 53))));
+    painter.add(Shape::line(
+        pts.clone(),
+        Stroke::new(3.2, Color32::from_rgb(56, 55, 53)),
+    ));
     painter.add(Shape::line(pts, Stroke::new(1.5, Palette::NICKEL_LIGHT)));
 }
 
