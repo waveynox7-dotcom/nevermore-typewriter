@@ -128,7 +128,8 @@ impl eframe::App for SetupApp {
                         );
                         ui.label(
                             RichText::new(format!(
-                                "Version 0.1.0  ·  Standalone Setup ({:.1} MB)",
+                                "Version {}  ·  Standalone Setup ({:.1} MB)",
+                                env!("CARGO_PKG_VERSION"),
                                 APP_PAYLOAD.len() as f64 / (1024.0 * 1024.0)
                             ))
                             .size(12.0)
@@ -372,7 +373,7 @@ fn register_uninstall_entry(dir: &Path, exe: &Path, uninstaller: &Path) {
     let uninstall_cmd = format!("\"{}\" --uninstall", uninstaller.display());
     let entries = [
         ("DisplayName", APP_DISPLAY_NAME),
-        ("DisplayVersion", "0.1.0"),
+        ("DisplayVersion", env!("CARGO_PKG_VERSION")),
         ("Publisher", "Nevermore Typewriter"),
         ("InstallLocation", &dir.to_string_lossy()),
         ("DisplayIcon", &exe.to_string_lossy()),

@@ -6,11 +6,14 @@ mod icon;
 mod model;
 mod storage;
 mod ui;
+mod updater;
 
 use app::TypewriterApp;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    updater::cleanup_old_binary();
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Nevermore — Adler Typewriter & Notes")

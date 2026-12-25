@@ -4,10 +4,12 @@ use crate::model::{
 };
 use crate::storage::NotebookStore;
 use crate::ui::fonts::{configure_fonts, editorial_family, typewriter_family};
+use crate::ui::icons::{ToolbarIcon, icon_button};
 use crate::ui::paper::render_paper_stage;
 use crate::ui::sidebar::{BinderUiState, SidebarAction, render_manuscript_sidebar};
 use crate::ui::theme::Palette;
 use crate::ui::typewriter::{TypewriterUiAction, render_typewriter_machine};
+use crate::updater::{self, UpdateStatus, UpdaterHandle};
 use eframe::egui::{
     self, Color32, CornerRadius, Event, FontId, Key, RichText, Stroke,
 };
@@ -35,6 +37,10 @@ pub struct TypewriterApp {
     start_time: Instant,
     recent_keystrokes: VecDeque<Instant>,
     status_toast: Option<(String, Instant)>,
+    updater: UpdaterHandle,
+    show_update_modal: bool,
+    update_checked_on_boot: bool,
+    update_apply_error: Option<String>,
 }
 
 impl TypewriterApp {
@@ -72,6 +78,10 @@ impl TypewriterApp {
             start_time: now,
             recent_keystrokes: VecDeque::with_capacity(128),
             status_toast: None,
+            updater: UpdaterHandle::new(),
+            show_update_modal: false,
+            update_checked_on_boot: false,
+            update_apply_error: None,
         }
     }
 
@@ -114,8 +124,17 @@ impl TypewriterApp {
         self.status_toast = Some((msg.into(), Instant::now()));
     }
 
+    fn request_app_close(&mut self, ctx: &egui::Context) {
+        if self.dirty && !self.allow_close {
+            self.show_close_prompt = true;
+        } else {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     fn handle_keyboard_input(&mut self, ctx: &egui::Context) {
-        if self.show_close_prompt || ctx.wants_keyboard_input() {
+        if self.show_close_prompt || self.show_update_modal || ctx.wants_keyboard_input() {
             return;
         }
 
@@ -357,11 +376,21 @@ impl eframe::App for TypewriterApp {
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
 
+        if !self.update_checked_on_boot {
+            self.update_checked_on_boot = true;
+            self.updater.check_for_updates(ctx.clone(), true);
+        }
+
         // Expire toast after 2.6 seconds.
         if let Some((_, ts)) = &self.status_toast
             && now.duration_since(*ts) > Duration::from_millis(2600)
         {
             self.status_toast = None;
+        }
+
+        // Ctrl+W closes the app cleanly (prompting if unsaved edits exist).
+        if ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(Key::W)) {
+            self.request_app_close(ctx);
         }
 
         // Intercept window close if there are unsaved changes.
@@ -395,8 +424,14 @@ impl eframe::App for TypewriterApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let binder_label = if self.show_sidebar { "Hide Binder" } else { "Binder" };
-                    if top_toggle_btn(ui, binder_label, self.show_sidebar).clicked() {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let binder_tip = if self.show_sidebar {
+                        "Hide Binder (Ctrl+B)"
+                    } else {
+                        "Show Binder (Ctrl+B)"
+                    };
+                    if icon_button(ui, ToolbarIcon::Binder, self.show_sidebar, binder_tip).clicked()
+                    {
                         self.show_sidebar = !self.show_sidebar;
                     }
 
@@ -415,23 +450,103 @@ impl eframe::App for TypewriterApp {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let machine_label = if self.show_machine { "Hide Chassis" } else { "Show Chassis" };
-                        if top_toggle_btn(ui, machine_label, self.show_machine).clicked() {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+
+                        let upd_status = self.updater.status();
+                        let upd_available = matches!(
+                            upd_status,
+                            UpdateStatus::Available(_) | UpdateStatus::ReadyToRestart(_)
+                        );
+                        let upd_checking =
+                            matches!(upd_status, UpdateStatus::Checking | UpdateStatus::Downloading);
+                        let upd_tip = match &upd_status {
+                            UpdateStatus::Available(info) => {
+                                format!("Update available: {} (click to install)", info.version)
+                            }
+                            UpdateStatus::ReadyToRestart(_) => {
+                                "Update downloaded — click to restart".into()
+                            }
+                            UpdateStatus::Checking => "Checking GitHub for updates...".into(),
+                            UpdateStatus::Downloading => "Downloading update...".into(),
+                            _ => format!(
+                                "Check for updates (v{})",
+                                updater::current_version()
+                            ),
+                        };
+                        if icon_button(
+                            ui,
+                            ToolbarIcon::Update {
+                                available: upd_available,
+                                checking: upd_checking,
+                            },
+                            upd_available || self.show_update_modal,
+                            &upd_tip,
+                        )
+                        .clicked()
+                        {
+                            self.update_apply_error = None;
+                            match upd_status {
+                                UpdateStatus::Available(_)
+                                | UpdateStatus::Downloading
+                                | UpdateStatus::ReadyToRestart(_)
+                                | UpdateStatus::Error(_) => {
+                                    self.show_update_modal = true;
+                                }
+                                _ => {
+                                    self.updater.check_for_updates(ctx.clone(), false);
+                                    self.show_update_modal = true;
+                                }
+                            }
+                        }
+
+                        let chassis_tip = if self.show_machine {
+                            "Hide Typewriter Chassis"
+                        } else {
+                            "Show Typewriter Chassis"
+                        };
+                        if icon_button(ui, ToolbarIcon::Chassis, self.show_machine, chassis_tip)
+                            .clicked()
+                        {
                             self.show_machine = !self.show_machine;
                         }
 
-                        let sound_label = if self.audio.enabled { "Sound: On" } else { "Sound: Muted" };
-                        if top_toggle_btn(ui, sound_label, self.audio.enabled).clicked() {
+                        let sound_tip = if self.audio.enabled {
+                            "Sound: On (click to mute)"
+                        } else {
+                            "Sound: Muted (click to unmute)"
+                        };
+                        if icon_button(
+                            ui,
+                            ToolbarIcon::Sound {
+                                enabled: self.audio.enabled,
+                            },
+                            self.audio.enabled,
+                            sound_tip,
+                        )
+                        .clicked()
+                        {
                             self.audio.enabled = !self.audio.enabled;
                         }
 
-                        let wrap_label = if self.auto_wrap { "Auto-Return" } else { "Manual Return" };
-                        if top_toggle_btn(ui, wrap_label, self.auto_wrap).clicked() {
+                        let wrap_tip = if self.auto_wrap {
+                            "Line Wrap: Auto-Return"
+                        } else {
+                            "Line Wrap: Manual Return"
+                        };
+                        if icon_button(ui, ToolbarIcon::AutoReturn, self.auto_wrap, wrap_tip)
+                            .clicked()
+                        {
                             self.auto_wrap = !self.auto_wrap;
                         }
 
-                        let auto_save_label = if self.auto_save { "Auto-Save: On" } else { "Auto-Save: Off" };
-                        if top_toggle_btn(ui, auto_save_label, self.auto_save).clicked() {
+                        let auto_save_tip = if self.auto_save {
+                            "Auto-Save: On"
+                        } else {
+                            "Auto-Save: Off"
+                        };
+                        if icon_button(ui, ToolbarIcon::AutoSave, self.auto_save, auto_save_tip)
+                            .clicked()
+                        {
                             self.auto_save = !self.auto_save;
                             if self.auto_save && self.dirty && self.store.save().is_ok() {
                                 self.dirty = false;
@@ -439,45 +554,33 @@ impl eframe::App for TypewriterApp {
                             }
                         }
 
-                        let save_btn = egui::Button::new(
-                            RichText::new(if self.dirty { "Save*" } else { "Save" })
-                                .font(FontId::new(11.0, typewriter_family()))
-                                .color(if self.dirty {
-                                    Palette::BRASS_ACCENT
-                                } else {
-                                    Palette::UI_MUTED
-                                }),
+                        let save_tip = if self.dirty {
+                            "Save Unsaved Changes (Ctrl+S)"
+                        } else {
+                            "Saved (Ctrl+S)"
+                        };
+                        if icon_button(
+                            ui,
+                            ToolbarIcon::Save { dirty: self.dirty },
+                            self.dirty,
+                            save_tip,
                         )
-                        .fill(Palette::SIDEBAR_ACTIVE)
-                        .stroke(Stroke::new(
-                            1.0,
-                            if self.dirty {
-                                Palette::BRASS_ACCENT
-                            } else {
-                                Palette::SIDEBAR_BORDER
-                            },
-                        ))
-                        .corner_radius(CornerRadius::same(4));
-                        if ui.add(save_btn).on_hover_text("Save manuscripts (Ctrl+S)").clicked()
+                        .clicked()
                             && self.store.save().is_ok()
                         {
                             self.dirty = false;
                             self.set_toast("Saved");
                         }
 
-                        let (ink_text, ink_col) = match self.mech.ink_color {
-                            InkColor::Black => ("Ribbon: BLK", Palette::UI_TEXT),
-                            InkColor::Red => ("Ribbon: RED", Color32::from_rgb(205, 86, 86)),
+                        let is_red = self.mech.ink_color == InkColor::Red;
+                        let ink_tip = if is_red {
+                            "Ribbon Ink: Red (Ctrl+R)"
+                        } else {
+                            "Ribbon Ink: Black (Ctrl+R)"
                         };
-                        let ink_btn = egui::Button::new(
-                            RichText::new(ink_text)
-                                .font(FontId::new(11.0, typewriter_family()))
-                                .color(ink_col),
-                        )
-                        .fill(Palette::SIDEBAR_ACTIVE)
-                        .stroke(Stroke::new(1.0, Palette::SIDEBAR_BORDER))
-                        .corner_radius(CornerRadius::same(4));
-                        if ui.add(ink_btn).on_hover_text("Ctrl+R to toggle Black / Red ribbon").clicked() {
+                        if icon_button(ui, ToolbarIcon::Ribbon { red: is_red }, is_red, ink_tip)
+                            .clicked()
+                        {
                             self.mech.ink_color = self.mech.ink_color.toggle();
                             self.audio.play(MechanicalSoundEvent::BackspaceClick);
                         }
@@ -710,6 +813,147 @@ impl eframe::App for TypewriterApp {
                 });
         }
 
+        if self.show_update_modal {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.show_update_modal = false;
+            }
+            let upd_status = self.updater.status();
+            egui::Window::new("Software Update")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(
+                    egui::Frame::window(&ctx.style())
+                        .fill(Palette::SIDEBAR_BG)
+                        .stroke(Stroke::new(1.2, Palette::BRASS_ACCENT))
+                        .inner_margin(egui::Margin::same(16)),
+                )
+                .show(ctx, |ui| {
+                    ui.set_min_width(340.0);
+                    ui.label(
+                        RichText::new(format!("Current version: v{}", updater::current_version()))
+                            .font(FontId::new(11.0, typewriter_family()))
+                            .color(Palette::UI_MUTED),
+                    );
+                    ui.add_space(8.0);
+
+                    match upd_status {
+                        UpdateStatus::Checking => {
+                            ui.label(
+                                RichText::new("Checking GitHub releases...")
+                                    .font(FontId::new(13.0, editorial_family()))
+                                    .color(Palette::UI_TEXT),
+                            );
+                        }
+                        UpdateStatus::UpToDate | UpdateStatus::Idle => {
+                            ui.label(
+                                RichText::new("You are on the latest version.")
+                                    .font(FontId::new(13.0, editorial_family()))
+                                    .color(Palette::UI_TEXT),
+                            );
+                            ui.add_space(12.0);
+                            if ui.button("Check Again").clicked() {
+                                self.updater.check_for_updates(ctx.clone(), false);
+                            }
+                        }
+                        UpdateStatus::Available(info) => {
+                            ui.label(
+                                RichText::new(format!("New version available: {}", info.version))
+                                    .font(FontId::new(13.5, editorial_family()))
+                                    .color(Palette::BRASS_ACCENT),
+                            );
+                            if !info.notes.trim().is_empty() {
+                                ui.add_space(6.0);
+                                let snippet: String = info.notes.chars().take(240).collect();
+                                ui.label(
+                                    RichText::new(snippet)
+                                        .font(FontId::new(11.0, typewriter_family()))
+                                        .color(Palette::UI_MUTED),
+                                );
+                            }
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                if info.exe_download_url.is_some()
+                                    && modal_btn(ui, "Download & Update", true).clicked()
+                                {
+                                    self.updater.download_update(info.clone(), ctx.clone());
+                                }
+                                if modal_btn(ui, "Open Release Page", false).clicked() {
+                                    ctx.open_url(egui::OpenUrl::new_tab(info.html_url.clone()));
+                                }
+                                if modal_btn(ui, "Later", false).clicked() {
+                                    self.show_update_modal = false;
+                                }
+                            });
+                        }
+                        UpdateStatus::Downloading => {
+                            ui.label(
+                                RichText::new("Downloading update from GitHub...")
+                                    .font(FontId::new(13.0, editorial_family()))
+                                    .color(Palette::UI_TEXT),
+                            );
+                        }
+                        UpdateStatus::ReadyToRestart(staged) => {
+                            ui.label(
+                                RichText::new("Update downloaded and verified.")
+                                    .font(FontId::new(13.5, editorial_family()))
+                                    .color(Palette::BRASS_ACCENT),
+                            );
+                            if let Some(err) = &self.update_apply_error {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(err)
+                                        .font(FontId::new(11.0, typewriter_family()))
+                                        .color(Color32::from_rgb(220, 96, 96)),
+                                );
+                            }
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                let label = if self.dirty {
+                                    "Save Notes & Restart"
+                                } else {
+                                    "Restart & Apply Update"
+                                };
+                                if modal_btn(ui, label, true).clicked() {
+                                    if self.dirty && self.store.save().is_ok() {
+                                        self.dirty = false;
+                                    }
+                                    match updater::apply_update_and_relaunch(&staged) {
+                                        Ok(()) => {
+                                            self.allow_close = true;
+                                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                        }
+                                        Err(e) => {
+                                            self.update_apply_error = Some(e);
+                                        }
+                                    }
+                                }
+                                if modal_btn(ui, "Later", false).clicked() {
+                                    self.show_update_modal = false;
+                                }
+                            });
+                        }
+                        UpdateStatus::Error(err) => {
+                            ui.label(
+                                RichText::new(err)
+                                    .font(FontId::new(11.5, typewriter_family()))
+                                    .color(Color32::from_rgb(220, 96, 96)),
+                            );
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                if modal_btn(ui, "Retry", true).clicked() {
+                                    self.updater.set_idle();
+                                    self.updater.check_for_updates(ctx.clone(), false);
+                                }
+                                if modal_btn(ui, "Close", false).clicked() {
+                                    self.show_update_modal = false;
+                                }
+                            });
+                        }
+                    }
+                });
+        }
+
         // Request 60fps while springs/typebars/carriage are moving, else gentle 2Hz caret blink.
         if self.mech.is_animating(cursor_col as f32) || (self.dirty && self.auto_save) {
             ctx.request_repaint();
@@ -725,24 +969,29 @@ impl eframe::App for TypewriterApp {
     }
 }
 
-fn top_toggle_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
-    let fill = if active {
-        Palette::SIDEBAR_ACTIVE
-    } else {
-        Color32::TRANSPARENT
-    };
-    let text_col = if active {
-        Palette::UI_TEXT
-    } else {
-        Palette::UI_MUTED
-    };
+fn modal_btn(ui: &mut egui::Ui, label: &str, primary: bool) -> egui::Response {
     let btn = egui::Button::new(
         RichText::new(label)
             .font(FontId::new(11.0, typewriter_family()))
-            .color(text_col),
+            .color(if primary {
+                Palette::UI_TEXT
+            } else {
+                Palette::UI_MUTED
+            }),
     )
-    .fill(fill)
-    .stroke(Stroke::new(1.0, Palette::SIDEBAR_BORDER))
+    .fill(if primary {
+        Palette::SIDEBAR_ACTIVE
+    } else {
+        Color32::TRANSPARENT
+    })
+    .stroke(Stroke::new(
+        1.0,
+        if primary {
+            Palette::BRASS_ACCENT
+        } else {
+            Palette::SIDEBAR_BORDER
+        },
+    ))
     .corner_radius(CornerRadius::same(4));
     ui.add(btn)
 }
